@@ -63,6 +63,13 @@ class AuthService:
         self._cache[key] = (user, now + CACHE_SECONDS)
         return user
 
+    async def delete_user(self, user_id: str) -> None:
+        """Delete the account; everything owned by it goes with it (chat_sessions cascade from auth.users)."""
+        db = await self._supabase.db()
+        await db.auth.admin.delete_user(user_id)
+        # Tokens of a deleted user may still sit in the cache: drop them so they stop working right away
+        self._cache = {k: v for k, v in self._cache.items() if v[0].id != user_id}
+
 
 @cache
 def get_auth_service() -> AuthService:

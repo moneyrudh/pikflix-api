@@ -63,6 +63,12 @@ class ChatStore:
             "seen_refs": sorted(set(seen_refs)),
         }).eq("id", session_id).execute()
 
+    async def transfer_sessions(self, from_owner: str, to_owner: str) -> int:
+        """Give every chat of one user to another (a guest signing in to an existing account). Returns how many moved."""
+        db = await self._supabase.db()
+        result = await db.table("chat_sessions").update({"owner_id": to_owner}).eq("owner_id", from_owner).execute()
+        return len(result.data)
+
     async def delete_session(self, owner_id: str, session_id: str) -> bool:
         db = await self._supabase.db()
         result = await (db.table("chat_sessions").delete()
