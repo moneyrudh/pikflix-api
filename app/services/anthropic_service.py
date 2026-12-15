@@ -8,7 +8,7 @@ import anthropic
 import httpx
 from pydantic import BaseModel, TypeAdapter
 
-from app.config import ANTHROPIC_API_KEY, ANTHROPIC_MODEL, PAPER_QUERIES_MAX
+from app.config import ANTHROPIC_API_KEY, ANTHROPIC_MODEL, PAPER_QUERIES_MAX, WATCH_RESULTS_SHOWN
 from app.models import ContentTypeMode
 from app.schemas import BookPick, BookPicks, ContentRecommendation, ContentRecommendations, PaperPick, PaperPicks, PaperQueries
 from app.prompts import (
@@ -44,18 +44,21 @@ class AnthropicService:
         """The structured-output schema sent to Claude for a `{"items": [...]}` wrapper model."""
         return anthropic.transform_schema(TypeAdapter(wrapper).json_schema())
 
-    def get_recommendations(self, query: str, history: list | None = None, content_type: ContentTypeMode = ContentTypeMode.MOVIE, web_search: bool = False, stats: ParseStats | None = None) -> AsyncGenerator[ContentRecommendation, None]:
-        """Stream movie/show picks (title, year, reason, content_type) as each one completes."""
+    def get_recommendations(self, query: str, history: list | None = None, content_type: ContentTypeMode = ContentTypeMode.MOVIE, web_search: bool = False, stats: ParseStats | None = None,
+                            avoid: list | None = None, count: int = WATCH_RESULTS_SHOWN) -> AsyncGenerator[ContentRecommendation, None]:
+        """Stream movie/show picks (title, year, reason, content_type) as each one completes. `avoid`: titles
+        the user has already seen; `count`: how many picks to ask for."""
         return self._stream_items(
-            get_recommendation_system_prompt(content_type),
-            get_recommendation_user_message(query, content_type, history),
+            get_recommendation_system_prompt(content_type, count),
+            get_recommendation_user_message(query, content_type, history, avoid),
             ContentRecommendation, ContentRecommendations, web_search, stats,
         )
 
-    def get_book_picks(self, query: str, history: list | None = None, web_search: bool = False, stats: ParseStats | None = None) -> AsyncGenerator[BookPick, None]:
-        """Stream book picks (title, author, year, reason) as each one completes."""
+    def get_book_picks(self, query: str, history: list | None = None, web_search: bool = False, stats: ParseStats | None = None,
+                       avoid: list | None = None) -> AsyncGenerator[BookPick, None]:
+        """Stream book picks (title, author, year, reason) as each one completes. `avoid`: titles already read."""
         return self._stream_items(
-            get_book_system_prompt(), get_book_user_message(query, history),
+            get_book_system_prompt(), get_book_user_message(query, history, avoid),
             BookPick, BookPicks, web_search, stats,
         )
 

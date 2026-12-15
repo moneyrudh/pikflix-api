@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 from app.auth import AuthService, CurrentUser, get_auth_service, get_current_user
 from app.services.chat_store import ChatStore, get_chat_store
+from app.services.library_store import LibraryStore, get_library_store
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -15,7 +16,8 @@ class ClaimRequest(BaseModel):
 
 
 class ClaimResult(BaseModel):
-    moved: int
+    moved: int                 # chats
+    library_items: int = 0     # saved/seen items merged
 
 
 @router.post("/claim", response_model=ClaimResult)
@@ -24,9 +26,10 @@ async def claim_guest_chats(
     user: CurrentUser = Depends(get_current_user),
     auth: AuthService = Depends(get_auth_service),
     store: ChatStore = Depends(get_chat_store),
+    library: LibraryStore = Depends(get_library_store),
 ) -> ClaimResult:
-    """A guest signed in to an account that already existed: move the guest's chats into it and delete the
-    guest. (Signing up from a guest, or linking Google to it, keeps the same user, so nothing needs moving.)
+    """A guest signed in to an account that already existed: move the guest's chats and library into it and
+    delete the guest. (Signing up from a guest, or linking Google to it, keeps the same user, so nothing needs moving.)
     Proof of both sides is required: the account's token in the header, the guest's in the body."""
     if user.is_anonymous:
         raise HTTPException(status_code=403, detail="Sign in to an account first")
@@ -43,12 +46,13 @@ async def claim_guest_chats(
         raise HTTPException(status_code=400, detail="Only a guest's chats can be moved")
 
     moved = await store.transfer_sessions(guest.id, user.id)
+    merged = await library.merge(guest.id, user.id)
     try:
         await auth.delete_user(guest.id)  # nothing left to keep; its chats now belong to the account
     except Exception:
         logger.exception("Moved %d chats but couldn't delete guest %s", moved, guest.id)
-    logger.info("Moved %d guest chats into account %s", moved, user.id)
-    return ClaimResult(moved=moved)
+    logger.info("Moved %d guest chats and %d library items into account %s", moved, merged, user.id)
+    return ClaimResult(moved=moved, library_items=merged)
 
 
 @router.delete("", status_code=204)
