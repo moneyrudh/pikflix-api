@@ -4,14 +4,18 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 
 logger = logging.getLogger(__name__)
-from app.auth import get_visitor_key
-from app.config import BOOK_RESULTS_SHOWN, PAPER_RESULTS_SHOWN, SEARCHES_PER_DAY, SEARCHES_PER_MINUTE
+from app.auth import CurrentUser, get_optional_user, get_visitor_key
+from app.config import (
+    BOOK_RESULTS_SHOWN, PAPER_RESULTS_SHOWN, SEARCHES_PER_DAY, SEARCHES_PER_MINUTE, WATCH_PICKS_WHEN_SKIPPING_SEEN,
+    WATCH_RESULTS_SHOWN,
+)
 from app.models import (
-    UserQuery, Book, Movie, Paper, S2Paper, Show, ContentType, ContentTypeMode, MediaType, Shelf,
+    UserQuery, Book, LibraryRow, LibraryState, Movie, Paper, S2Paper, Show, ContentType, ContentTypeMode, MediaType, Shelf,
     InitEvent, ContentEvent, ItemEvent, DoneEvent, ErrorEvent,
 )
 from app.schemas import BookPick, ContentRecommendation, PaperPick
 from app.services.anthropic_service import AnthropicService, get_anthropic_service
+from app.services.library_store import LibraryStore, avoid_list, get_library_store
 from app.services.llm_stream import ParseStats
 from app.services.rate_limit import UsageLimits, get_usage_limits
 from app.services.openlibrary_service import OpenLibraryService, get_openlibrary_service, display_title, lookup_key
@@ -123,15 +127,36 @@ async def get_recommendations_stream(
     semantic_scholar: SemanticScholarService = Depends(get_semantic_scholar_service),
     limits: UsageLimits = Depends(get_usage_limits),
     visitor: str = Depends(get_visitor_key),
+    user: Optional[CurrentUser] = Depends(get_optional_user),
+    library: LibraryStore = Depends(get_library_store),
 ):
     # Counted (or refused with a 429) before Claude is called
     await limits.enforce("search", visitor, SEARCHES_PER_MINUTE, SEARCHES_PER_DAY, "today's search limit")
     reading = query.shelf == Shelf.READ
     papers = query.media_types == [MediaType.PAPER]
     request_mode = None if reading else query.watch_mode
+
+    # The user's library for this shelf: labels every result, and (unless include_seen) keeps seen items
+    # out three ways: Claude is told to avoid them, asked for extra picks, and any that still come back
+    # are dropped by id after lookup
+    shelf_rows: list[LibraryRow] = []
+    if user is not None:
+        try:
+            shelf_rows = await library.shelf(user.id, query.media_types)
+        except Exception:
+            logger.exception("Couldn't load the library for %s; searching without it", user.id)
+    states = {row.ref: row.state for row in shelf_rows}
+    seen = {row.ref for row in shelf_rows if row.seen_at is not None}
+    skipping_seen = bool(seen) and not query.include_seen
+    avoid = avoid_list(shelf_rows) if skipping_seen else None
+
     # Books ask Claude for extra picks and stop once enough are verified; papers stop at the same
-    # count as a guard (Claude is asked for at most that many); watch shows every pick
-    limit = (PAPER_RESULTS_SHOWN if papers else BOOK_RESULTS_SHOWN) if reading else None
+    # count as a guard (Claude is asked for at most that many); watch shows every pick, except when
+    # skipping seen items, where it asks for extra and stops at the usual count like books
+    if reading:
+        limit: Optional[int] = PAPER_RESULTS_SHOWN if papers else BOOK_RESULTS_SHOWN
+    else:
+        limit = WATCH_RESULTS_SHOWN if skipping_seen else None
 
     async def generate() -> AsyncGenerator[str, None]:
         yield _line(InitEvent(query=query.query, media_types=query.media_types, content_type=request_mode))
@@ -173,11 +198,15 @@ async def get_recommendations_stream(
             if item is None:
                 dropped += 1
                 return
+            ref = f"{media_type.value}:{item.id}"
+            if skipping_seen and ref in seen:
+                return  # already seen; not a failure
             if limit is not None and sent >= limit:
                 return  # finished just after the last needed result; not a failure
             sent += 1
             reason = pick.reason or None
-            await lines.put(_line(ItemEvent(media_type=media_type, reason=reason, data=item)))
+            library_state = states.get(ref, LibraryState()) if user is not None else None
+            await lines.put(_line(ItemEvent(media_type=media_type, reason=reason, data=item, library=library_state)))
             if legacy_type is not None and isinstance(item, (Movie, Show)):
                 await lines.put(_line(ContentEvent(content_type=legacy_type, reason=reason, data=item)))
             if limit is not None and sent >= limit:
@@ -188,6 +217,9 @@ async def get_recommendations_stream(
             queries = await anthropic_service.plan_paper_queries(query.query, query.history) or [query.query]
             logger.info("Paper search queries: %s", queries)
             candidates.update(await find_candidates(queries, semantic_scholar))
+            if skipping_seen:
+                for paper_id in [pid for pid in candidates if f"{MediaType.PAPER.value}:{pid}" in seen]:
+                    del candidates[paper_id]  # never offered to Claude
             if not candidates:
                 return
             # Cached so the agent (and reopened chats) can show these papers by ref later
@@ -200,10 +232,12 @@ async def get_recommendations_stream(
         if papers:
             picks = paper_picks()
         elif reading:
-            picks = anthropic_service.get_book_picks(query.query, query.history, query.web_search, stats=parse_stats)
+            picks = anthropic_service.get_book_picks(query.query, query.history, query.web_search, stats=parse_stats, avoid=avoid)
         else:
             assert request_mode is not None
-            picks = anthropic_service.get_recommendations(query.query, query.history, request_mode, query.web_search, stats=parse_stats)
+            picks = anthropic_service.get_recommendations(
+                query.query, query.history, request_mode, query.web_search, stats=parse_stats, avoid=avoid,
+                count=WATCH_PICKS_WHEN_SKIPPING_SEEN if skipping_seen else WATCH_RESULTS_SHOWN)
 
         async def produce() -> None:
             llm_error: Optional[Exception] = None

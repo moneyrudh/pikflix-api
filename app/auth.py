@@ -94,6 +94,22 @@ async def get_current_user(
     return user
 
 
+async def get_optional_user(
+    authorization: Optional[str] = Header(None),
+    auth: AuthService = Depends(get_auth_service),
+) -> Optional[CurrentUser]:
+    """FastAPI dependency for endpoints anyone can use (search): the user when a valid token is sent, else
+    None. A bad or unverifiable token never blocks the request, it just isn't personalised."""
+    scheme, _, token = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        return None
+    try:
+        return await auth.verify(token)
+    except Exception:
+        logger.warning("Couldn't verify a sign-in token; continuing without it", exc_info=True)
+        return None
+
+
 # --- The frontend proxy -----------------------------------------------------------------------------------
 # The backend is only meant to be called by the frontend's server-side proxy routes, which add the shared
 # secret and the visitor's IP. Requests without the secret are refused, so nobody can skip the frontend

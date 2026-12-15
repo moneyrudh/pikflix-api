@@ -67,8 +67,19 @@ CHAT_TURNS_PER_DAY_GUEST = 50
 CHAT_TURNS_PER_DAY_USER = 200
 SEARCHES_PER_MINUTE = 10
 SEARCHES_PER_DAY = 150
+LIBRARY_WRITES_PER_MINUTE = 120
+LIBRARY_WRITES_PER_DAY = 3000
+
+# Library: the seen titles a search tells Claude to avoid (most recently marked first, per shelf), and
+# the largest page the library endpoints and agent tools return
+SEEN_AVOID_LIST_MAX = 150
+LIBRARY_PAGE_MAX = 50
 
 # Books: ask Claude for extra picks so ones that fail verification don't leave the user short
+# Watch searches show this many; when the user's seen items are being skipped, Claude is asked for more
+# and the stream stops at the shown count (the same pattern as books)
+WATCH_RESULTS_SHOWN = 9
+WATCH_PICKS_WHEN_SKIPPING_SEEN = 12
 BOOK_PICKS_REQUESTED = 12
 BOOK_RESULTS_SHOWN = 9
 

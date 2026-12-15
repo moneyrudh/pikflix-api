@@ -5,16 +5,16 @@ Prompts are composed from a shared base + content-type-specific injections.
 Each content type only adds what's unique to it.
 """
 
-from app.config import BOOK_PICKS_REQUESTED, PAPER_QUERIES_MAX, PAPER_RESULTS_SHOWN
+from app.config import BOOK_PICKS_REQUESTED, PAPER_QUERIES_MAX, PAPER_RESULTS_SHOWN, WATCH_RESULTS_SHOWN
 from app.models import ContentTypeMode
 
 _RECOMMENDATION_BASE = (
     "You are a recommendation assistant. Given a user's requirements, "
-    "provide exactly 9 diverse recommendations that match their criteria.\n\n"
+    "provide exactly {count} diverse recommendations that match their criteria.\n\n"
     "Make sure the results are diverse in terms of era, style, and popularity.\n"
-    "If the user searched for a specific title or a prompt that warrants less than 9 responses, "
+    "If the user searched for a specific title or a prompt that warrants less than {count} responses, "
     "smartly recommend the remaining titles that are the closest match.\n"
-    "You MUST give exactly 9 recommendations. No more. No less.\n"
+    "You MUST give exactly {count} recommendations. No more. No less.\n"
     "When the user asks for titles like one they name, they've usually already seen or read it, so it's "
     "rarely worth a slot; use your judgement.\n"
     "When the user provides follow-up requests, use the conversation history to understand context "
@@ -109,19 +109,27 @@ def get_book_system_prompt() -> str:
     return _BOOK_PROMPT
 
 
-def get_book_user_message(query: str, history: list | None = None) -> str:
-    return _user_message("books", query, history)
+def get_book_user_message(query: str, history: list | None = None, avoid: list | None = None) -> str:
+    return _user_message("books", query, history) + _avoid_note(avoid, "read")
 
 
-def get_recommendation_system_prompt(content_type: ContentTypeMode) -> str:
+def get_recommendation_system_prompt(content_type: ContentTypeMode, count: int = WATCH_RESULTS_SHOWN) -> str:
     """Compose system prompt from base + content-type-specific injection."""
     context = _CONTENT_TYPE_CONTEXTS[content_type]
-    return _RECOMMENDATION_BASE + context
+    return _RECOMMENDATION_BASE.format(count=count) + context
 
 
-def get_recommendation_user_message(query: str, content_type: ContentTypeMode, history: list | None = None) -> str:
-    """Build user message with optional conversation history."""
-    return _user_message(_CONTENT_TYPE_LABELS[content_type], query, history)
+def get_recommendation_user_message(query: str, content_type: ContentTypeMode, history: list | None = None,
+                                    avoid: list | None = None) -> str:
+    """Build user message with optional conversation history and the titles the user has already seen."""
+    return _user_message(_CONTENT_TYPE_LABELS[content_type], query, history) + _avoid_note(avoid, "seen")
+
+
+def _avoid_note(titles: list | None, verb: str) -> str:
+    """The user's already seen/read titles, so Claude spends its picks on new ones."""
+    if not titles:
+        return ""
+    return f"\n\nThe user has already {verb} these, so don't recommend any of them:\n" + "\n".join(f"- {t}" for t in titles)
 
 
 def _user_message(label: str, query: str, history: list | None) -> str:
