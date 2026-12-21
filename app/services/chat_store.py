@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from functools import cache
 from typing import List, Optional
 
-from app.config import ANONYMOUS_CHAT_RETENTION_DAYS, CHAT_TITLE_MAX_CHARS
+from app.config import CHAT_TITLE_MAX_CHARS
 from app.models import ChatMessage, ChatSession, ChatSessionSummary
 from app.services.supabase_service import SupabaseService, get_supabase_service
 
@@ -74,12 +74,6 @@ class ChatStore:
         result = await (db.table("chat_sessions").delete()
                         .eq("id", session_id).eq("owner_id", owner_id).execute())
         return bool(result.data)
-
-    async def delete_expired_anonymous(self, days: int = ANONYMOUS_CHAT_RETENTION_DAYS) -> int:
-        """Delete inactive chats of users who are still anonymous (see the SQL function's comment)."""
-        db = await self._supabase.db()
-        result = await db.rpc("delete_expired_anonymous_chats", {"max_age": f"{days} days"}).execute()
-        return int(result.data or 0)
 
 
 @cache

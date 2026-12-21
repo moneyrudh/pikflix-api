@@ -1,5 +1,5 @@
 from typing import List, Literal, Optional, Dict, Any, Union
-from enum import Enum
+from enum import Enum, IntEnum
 from pydantic import BaseModel, Field, model_validator
 from datetime import date, datetime
 
@@ -402,6 +402,7 @@ class UserQuery(BaseModel):
     content_type: Optional[ContentTypeMode] = Field(None, description="Legacy: mapped to media_types when those are absent")
     history: Optional[List[ConversationTurn]] = None
     web_search: bool = False
+    include_seen: bool = False  # signed-in or guest users: also show items they've marked seen
 
     @model_validator(mode="after")
     def _resolve_media_types(self) -> "UserQuery":
@@ -466,12 +467,41 @@ class ContentEvent(BaseModel):
     data: Union[Movie, Show]
 
 
+class Rating(IntEnum):
+    NOT_FOR_ME = -1
+    LIKED = 1
+    LOVED = 2
+
+
+class LibraryState(BaseModel):
+    """An item's place in the user's library."""
+    saved: bool = False
+    seen: bool = False
+    rating: Optional[Rating] = None
+
+
+class LibraryRow(BaseModel):
+    """A pikflix.library_items row (only what's read back)."""
+    ref: str
+    media_type: MediaType
+    title: str
+    year: Optional[int] = None
+    saved_at: Optional[datetime] = None
+    seen_at: Optional[datetime] = None
+    rating: Optional[Rating] = None
+
+    @property
+    def state(self) -> LibraryState:
+        return LibraryState(saved=self.saved_at is not None, seen=self.seen_at is not None, rating=self.rating)
+
+
 class ItemEvent(BaseModel):
     """One result: the item plus why Claude picked it (`reason` describes the pick, not the item)."""
     type: Literal["item"] = "item"
     media_type: MediaType
     reason: Optional[str] = None
     data: Union[Movie, Show, Book, Paper]
+    library: Optional[LibraryState] = None  # when the request came from a user (guest or signed in)
 
 
 class DoneEvent(BaseModel):

@@ -7,6 +7,7 @@ import pytest
 from app.auth import CurrentUser, get_auth_service, get_current_user
 from app.main import app
 from app.services.chat_store import get_chat_store
+from app.services.library_store import get_library_store
 from tests.frontend import FRONTEND
 
 MAYA = CurrentUser(id="aaaaaaaa-1111-1111-1111-111111111111", is_anonymous=False)
@@ -40,11 +41,21 @@ class FakeStore:
         return len(moved)
 
 
+class FakeLibrary:
+    def __init__(self) -> None:
+        self.merges: List[tuple] = []
+
+    async def merge(self, from_owner: str, to_owner: str) -> int:
+        self.merges.append((from_owner, to_owner))
+        return 3
+
+
 def request(method: str, path: str, user: CurrentUser, body: Optional[dict] = None, auth: Optional[FakeAuth] = None):
     auth = auth or FakeAuth()
     store = FakeStore()
+    store.library = FakeLibrary()
     app.dependency_overrides = {get_current_user: lambda: user, get_auth_service: lambda: auth,
-                                get_chat_store: lambda: store}
+                                get_chat_store: lambda: store, get_library_store: lambda: store.library}
 
     async def run() -> httpx.Response:
         transport = httpx.ASGITransport(app=app)
@@ -59,14 +70,15 @@ def request(method: str, path: str, user: CurrentUser, body: Optional[dict] = No
 
 def test_claim_moves_the_guests_chats_and_deletes_the_guest():
     response, auth, store = request("POST", "/api/account/claim", MAYA, {"guest_token": "guest-token"})
-    assert response.status_code == 200 and response.json() == {"moved": 2}
+    assert response.status_code == 200 and response.json() == {"moved": 2, "library_items": 3}
     assert set(store.owners.values()) == {MAYA.id}
+    assert store.library.merges == [(GUEST.id, MAYA.id)]
     assert auth.deleted == [GUEST.id]
 
 
 def test_claim_when_the_guest_became_the_account_moves_nothing():
     response, auth, store = request("POST", "/api/account/claim", MAYA, {"guest_token": "maya-token"})
-    assert response.json() == {"moved": 0} and auth.deleted == []
+    assert response.json() == {"moved": 0, "library_items": 0} and auth.deleted == []
 
 
 @pytest.mark.parametrize("user, token, status", [
@@ -83,7 +95,7 @@ def test_claim_refusals(user, token, status):
 def test_claim_still_succeeds_if_deleting_the_guest_fails():
     response, _, store = request("POST", "/api/account/claim", MAYA, {"guest_token": "guest-token"},
                                  auth=FakeAuth(fail_delete=True))
-    assert response.json() == {"moved": 2} and store.owners["c1"] == MAYA.id
+    assert response.json() == {"moved": 2, "library_items": 3} and store.owners["c1"] == MAYA.id
 
 
 @pytest.mark.parametrize("user", [MAYA, GUEST])
